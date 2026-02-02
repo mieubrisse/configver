@@ -29,12 +29,36 @@ type ConfigV2 struct {
 	Age           int    `yaml:"age"`
 }
 
+// Defaults-applier fixture structs
+type OverridesV0 struct {
+	Name *string `yaml:"name,omitempty"`
+}
+
+type OverridesV1 struct {
+	ConfigVersion uint    `yaml:"config-version"`
+	Name          *string `yaml:"name,omitempty"`
+	Email         *string `yaml:"email,omitempty"`
+}
+
+type OverridesV2 struct {
+	ConfigVersion uint    `yaml:"config-version"`
+	FullName      *string `yaml:"full-name,omitempty"`
+	Email         *string `yaml:"email,omitempty"`
+	Age           *int    `yaml:"age,omitempty"`
+}
+
+type ResolvedConfig struct {
+	FullName string
+	Email    string
+	Age      int
+}
+
 // ---------------------------------------------------------------------------
 // Helpers to build common schemas
 // ---------------------------------------------------------------------------
 
-func buildThreeVersionSchema() (*Schema[ConfigV2], error) {
-	return NewSchemaBuilder[ConfigV2]().
+func buildThreeVersionSchema() (*Schema[ConfigV2, ConfigV2], error) {
+	return NewSchemaBuilder[ConfigV2, ConfigV2]().
 		WithVersionKey("config-version").
 		WithDefaultVersion(0).
 		RegisterVersion(0,
@@ -64,18 +88,68 @@ func buildThreeVersionSchema() (*Schema[ConfigV2], error) {
 		Build()
 }
 
+func buildDefaultsApplier() DefaultsApplier[OverridesV2, ResolvedConfig] {
+	return func(o *OverridesV2) (*ResolvedConfig, error) {
+		fullName := "Anonymous"
+		if o.FullName != nil {
+			fullName = *o.FullName
+		}
+		email := "nobody@example.com"
+		if o.Email != nil {
+			email = *o.Email
+		}
+		age := 0
+		if o.Age != nil {
+			age = *o.Age
+		}
+		return &ResolvedConfig{
+			FullName: fullName,
+			Email:    email,
+			Age:      age,
+		}, nil
+	}
+}
+
+func buildOverridesSchema() (*Schema[OverridesV2, ResolvedConfig], error) {
+	return NewSchemaBuilder[OverridesV2, ResolvedConfig]().
+		WithVersionKey("config-version").
+		WithDefaultVersion(0).
+		RegisterVersion(0,
+			TypedDeserializer[OverridesV0](),
+			TypedMigrator(func(old *OverridesV0) (*OverridesV1, error) {
+				return &OverridesV1{
+					ConfigVersion: 1,
+					Name:          old.Name,
+				}, nil
+			}),
+		).
+		RegisterVersion(1,
+			TypedDeserializer[OverridesV1](),
+			TypedMigrator(func(old *OverridesV1) (*OverridesV2, error) {
+				return &OverridesV2{
+					ConfigVersion: 2,
+					FullName:      old.Name,
+					Email:         old.Email,
+				}, nil
+			}),
+		).
+		RegisterLatestVersion(2, TypedDeserializer[OverridesV2]()).
+		WithDefaultsApplier(buildDefaultsApplier()).
+		Build()
+}
+
 // ===========================================================================
 // Build validation tests
 // ===========================================================================
 
 func TestBuild_NoVersionsRegistered(t *testing.T) {
-	_, err := NewSchemaBuilder[ConfigV0]().Build()
+	_, err := NewSchemaBuilder[ConfigV0, ConfigV0]().Build()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no versions registered")
 }
 
 func TestBuild_NoLatestVersion(t *testing.T) {
-	_, err := NewSchemaBuilder[ConfigV0]().
+	_, err := NewSchemaBuilder[ConfigV0, ConfigV0]().
 		RegisterVersion(0, TypedDeserializer[ConfigV0](), func(old any) (any, error) { return old, nil }).
 		Build()
 	require.Error(t, err)
@@ -83,7 +157,7 @@ func TestBuild_NoLatestVersion(t *testing.T) {
 }
 
 func TestBuild_SingleVersionAsLatest(t *testing.T) {
-	schema, err := NewSchemaBuilder[ConfigV0]().
+	schema, err := NewSchemaBuilder[ConfigV0, ConfigV0]().
 		RegisterLatestVersion(0, TypedDeserializer[ConfigV0]()).
 		Build()
 	require.NoError(t, err)
@@ -91,7 +165,7 @@ func TestBuild_SingleVersionAsLatest(t *testing.T) {
 }
 
 func TestBuild_NonContiguousVersions(t *testing.T) {
-	_, err := NewSchemaBuilder[ConfigV2]().
+	_, err := NewSchemaBuilder[ConfigV2, ConfigV2]().
 		RegisterVersion(0,
 			TypedDeserializer[ConfigV0](),
 			TypedMigrator(func(old *ConfigV0) (*ConfigV2, error) {
@@ -105,7 +179,7 @@ func TestBuild_NonContiguousVersions(t *testing.T) {
 }
 
 func TestBuild_DuplicateVersion(t *testing.T) {
-	_, err := NewSchemaBuilder[ConfigV1]().
+	_, err := NewSchemaBuilder[ConfigV1, ConfigV1]().
 		RegisterVersion(0, TypedDeserializer[ConfigV0](), func(old any) (any, error) { return old, nil }).
 		RegisterVersion(0, TypedDeserializer[ConfigV0](), func(old any) (any, error) { return old, nil }).
 		RegisterLatestVersion(1, TypedDeserializer[ConfigV1]()).
@@ -115,7 +189,7 @@ func TestBuild_DuplicateVersion(t *testing.T) {
 }
 
 func TestBuild_LatestNotHighest(t *testing.T) {
-	_, err := NewSchemaBuilder[ConfigV0]().
+	_, err := NewSchemaBuilder[ConfigV0, ConfigV0]().
 		RegisterLatestVersion(0, TypedDeserializer[ConfigV0]()).
 		RegisterVersion(1, TypedDeserializer[ConfigV1](), func(old any) (any, error) { return old, nil }).
 		Build()
@@ -124,7 +198,7 @@ func TestBuild_LatestNotHighest(t *testing.T) {
 }
 
 func TestBuild_DuplicateLatestVersion(t *testing.T) {
-	_, err := NewSchemaBuilder[ConfigV1]().
+	_, err := NewSchemaBuilder[ConfigV1, ConfigV1]().
 		RegisterVersion(0, TypedDeserializer[ConfigV0](), func(old any) (any, error) { return old, nil }).
 		RegisterLatestVersion(1, TypedDeserializer[ConfigV1]()).
 		RegisterLatestVersion(1, TypedDeserializer[ConfigV1]()).
@@ -138,7 +212,7 @@ func TestBuild_DuplicateLatestVersion(t *testing.T) {
 // ===========================================================================
 
 func TestMigrate_SingleVersionNoVersionKey(t *testing.T) {
-	schema, err := NewSchemaBuilder[ConfigV0]().
+	schema, err := NewSchemaBuilder[ConfigV0, ConfigV0]().
 		RegisterLatestVersion(0, TypedDeserializer[ConfigV0]()).
 		Build()
 	require.NoError(t, err)
@@ -206,7 +280,7 @@ func TestMigrate_MissingVersionKeyUsesDefault(t *testing.T) {
 }
 
 func TestMigrate_CustomVersionKey(t *testing.T) {
-	schema, err := NewSchemaBuilder[ConfigV0]().
+	schema, err := NewSchemaBuilder[ConfigV0, ConfigV0]().
 		WithVersionKey("schema-ver").
 		RegisterLatestVersion(0, TypedDeserializer[ConfigV0]()).
 		Build()
@@ -243,7 +317,7 @@ func TestMigrate_InvalidYAML(t *testing.T) {
 }
 
 func TestMigrate_MigratorError(t *testing.T) {
-	schema, err := NewSchemaBuilder[ConfigV1]().
+	schema, err := NewSchemaBuilder[ConfigV1, ConfigV1]().
 		RegisterVersion(0,
 			TypedDeserializer[ConfigV0](),
 			func(old any) (any, error) {
@@ -261,7 +335,7 @@ func TestMigrate_MigratorError(t *testing.T) {
 }
 
 func TestMigrate_WrongTypeFromMigrator(t *testing.T) {
-	schema, err := NewSchemaBuilder[ConfigV1]().
+	schema, err := NewSchemaBuilder[ConfigV1, ConfigV1]().
 		RegisterVersion(0,
 			TypedDeserializer[ConfigV0](),
 			func(old any) (any, error) {
@@ -317,4 +391,126 @@ func TestTypedMigrator_WrongInputType(t *testing.T) {
 	_, err := m("not a *ConfigV0")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "expected")
+}
+
+// ===========================================================================
+// Defaults applier tests
+// ===========================================================================
+
+func TestDefaultsApplier_FillsDefaultsForNilFields(t *testing.T) {
+	schema, err := NewSchemaBuilder[OverridesV2, ResolvedConfig]().
+		RegisterLatestVersion(0, TypedDeserializer[OverridesV2]()).
+		WithDefaultsApplier(buildDefaultsApplier()).
+		Build()
+	require.NoError(t, err)
+
+	// All fields omitted => defaults should be applied
+	yamlBytes := []byte("config-version: 0")
+	result, err := schema.MigrateToLatest(yamlBytes)
+	require.NoError(t, err)
+	assert.Equal(t, "Anonymous", result.FullName)
+	assert.Equal(t, "nobody@example.com", result.Email)
+	assert.Equal(t, 0, result.Age)
+}
+
+func TestDefaultsApplier_PassesThroughUserValues(t *testing.T) {
+	schema, err := NewSchemaBuilder[OverridesV2, ResolvedConfig]().
+		RegisterLatestVersion(0, TypedDeserializer[OverridesV2]()).
+		WithDefaultsApplier(buildDefaultsApplier()).
+		Build()
+	require.NoError(t, err)
+
+	yamlBytes := []byte(`
+config-version: 0
+full-name: Alice
+email: alice@example.com
+age: 30
+`)
+	result, err := schema.MigrateToLatest(yamlBytes)
+	require.NoError(t, err)
+	assert.Equal(t, "Alice", result.FullName)
+	assert.Equal(t, "alice@example.com", result.Email)
+	assert.Equal(t, 30, result.Age)
+}
+
+func TestDefaultsApplier_ErrorPropagates(t *testing.T) {
+	schema, err := NewSchemaBuilder[OverridesV2, ResolvedConfig]().
+		RegisterLatestVersion(0, TypedDeserializer[OverridesV2]()).
+		WithDefaultsApplier(func(o *OverridesV2) (*ResolvedConfig, error) {
+			return nil, fmt.Errorf("defaults applier error")
+		}).
+		Build()
+	require.NoError(t, err)
+
+	yamlBytes := []byte("config-version: 0")
+	_, err = schema.MigrateToLatest(yamlBytes)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "defaults applier error")
+	assert.Contains(t, err.Error(), "failed to apply defaults")
+}
+
+func TestDefaultsApplier_FullPipelineV0ToResolved(t *testing.T) {
+	schema, err := buildOverridesSchema()
+	require.NoError(t, err)
+
+	// v0 YAML with only a name field => migrate to OverridesV2 => apply defaults
+	yamlBytes := []byte("name: Bob")
+	result, err := schema.MigrateToLatest(yamlBytes)
+	require.NoError(t, err)
+	assert.Equal(t, "Bob", result.FullName)
+	assert.Equal(t, "nobody@example.com", result.Email)
+	assert.Equal(t, 0, result.Age)
+}
+
+func TestDefaultsApplier_FullPipelineV1ToResolved(t *testing.T) {
+	schema, err := buildOverridesSchema()
+	require.NoError(t, err)
+
+	yamlBytes := []byte(`
+config-version: 1
+name: Carol
+email: carol@example.com
+`)
+	result, err := schema.MigrateToLatest(yamlBytes)
+	require.NoError(t, err)
+	assert.Equal(t, "Carol", result.FullName)
+	assert.Equal(t, "carol@example.com", result.Email)
+	assert.Equal(t, 0, result.Age)
+}
+
+func TestDefaultsApplier_FullPipelineLatestVersionToResolved(t *testing.T) {
+	schema, err := buildOverridesSchema()
+	require.NoError(t, err)
+
+	yamlBytes := []byte(`
+config-version: 2
+full-name: Dave
+age: 42
+`)
+	result, err := schema.MigrateToLatest(yamlBytes)
+	require.NoError(t, err)
+	assert.Equal(t, "Dave", result.FullName)
+	assert.Equal(t, "nobody@example.com", result.Email)
+	assert.Equal(t, 42, result.Age)
+}
+
+func TestBuild_FailsWhenOverridesDiffersFromResolvedWithoutDefaultsApplier(t *testing.T) {
+	_, err := NewSchemaBuilder[OverridesV2, ResolvedConfig]().
+		RegisterLatestVersion(0, TypedDeserializer[OverridesV2]()).
+		Build()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no defaults applier was provided")
+}
+
+func TestBuild_SucceedsWhenOverridesEqualsResolvedWithoutDefaultsApplier(t *testing.T) {
+	schema, err := NewSchemaBuilder[ConfigV0, ConfigV0]().
+		RegisterLatestVersion(0, TypedDeserializer[ConfigV0]()).
+		Build()
+	require.NoError(t, err)
+	assert.NotNil(t, schema)
+
+	yamlBytes := []byte("name: Identity")
+	result, err := schema.MigrateToLatest(yamlBytes)
+	require.NoError(t, err)
+	assert.Equal(t, "Identity", result.Name)
 }

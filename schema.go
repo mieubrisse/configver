@@ -9,18 +9,24 @@ import (
 
 // Schema holds an immutable, validated set of version definitions that can migrate
 // YAML config from any registered version to the latest version.
-// The Latest type parameter is the Go struct type for the latest config version.
-type Schema[Latest any] struct {
-	versionKey     string
-	defaultVersion Version
-	latestVersion  Version
-	deserializers  map[Version]Deserializer
-	migrators      map[Version]Migrator
+// The Overrides type parameter is the Go struct type for the latest versioned config
+// (typically with pointer fields for optional values).
+// The Resolved type parameter is the Go struct returned by MigrateToLatest, with
+// defaults applied for any unset fields.
+// When Overrides and Resolved are the same type, no defaults applier is needed.
+type Schema[Overrides, Resolved any] struct {
+	versionKey       string
+	defaultVersion   Version
+	latestVersion    Version
+	deserializers    map[Version]Deserializer
+	migrators        map[Version]Migrator
+	defaultsApplier  DefaultsApplier[Overrides, Resolved]
 }
 
 // MigrateToLatest deserializes the given YAML bytes and migrates the resulting config
-// through all intermediate versions until it reaches the latest version.
-func (s *Schema[Latest]) MigrateToLatest(yamlBytes []byte) (*Latest, error) {
+// through all intermediate versions until it reaches the latest version, then applies
+// defaults to produce the Resolved type.
+func (s *Schema[Overrides, Resolved]) MigrateToLatest(yamlBytes []byte) (*Resolved, error) {
 	// Step 1: Unmarshal into a generic map to read the version key
 	var rawMap map[string]any
 	if err := yaml.Unmarshal(yamlBytes, &rawMap); err != nil {
@@ -68,16 +74,22 @@ func (s *Schema[Latest]) MigrateToLatest(yamlBytes []byte) (*Latest, error) {
 		}
 	}
 
-	// Step 6: Assert the final result to *Latest
-	result, ok := current.(*Latest)
+	// Step 6: Assert the final result to *Overrides
+	overrides, ok := current.(*Overrides)
 	if !ok {
 		return nil, stacktrace.NewError(
 			"migration produced type %T, but expected *%T",
 			current,
-			*new(Latest),
+			*new(Overrides),
 		)
 	}
-	return result, nil
+
+	// Step 7: Apply defaults to produce *Resolved
+	resolved, err := s.defaultsApplier(overrides)
+	if err != nil {
+		return nil, stacktrace.Propagate(err, "failed to apply defaults")
+	}
+	return resolved, nil
 }
 
 // parseVersionValue extracts a Version from the various numeric types that a YAML

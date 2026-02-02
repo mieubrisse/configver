@@ -2,6 +2,7 @@ package configver
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/mieubrisse/stacktrace"
@@ -13,7 +14,10 @@ const (
 )
 
 // SchemaBuilder provides a fluent API for constructing a validated Schema.
-type SchemaBuilder[Latest any] struct {
+// Overrides is the latest versioned config struct (typically with pointer fields).
+// Resolved is the struct returned by MigrateToLatest (with defaults applied).
+// When Overrides and Resolved are the same type, no defaults applier is needed.
+type SchemaBuilder[Overrides, Resolved any] struct {
 	versionKey     string
 	defaultVersion Version
 
@@ -21,12 +25,13 @@ type SchemaBuilder[Latest any] struct {
 	migrators     map[Version]Migrator
 
 	latestVersion    *Version
+	defaultsApplier  DefaultsApplier[Overrides, Resolved]
 	registeredErrors []string
 }
 
 // NewSchemaBuilder creates a new SchemaBuilder with sensible defaults.
-func NewSchemaBuilder[Latest any]() *SchemaBuilder[Latest] {
-	return &SchemaBuilder[Latest]{
+func NewSchemaBuilder[Overrides, Resolved any]() *SchemaBuilder[Overrides, Resolved] {
+	return &SchemaBuilder[Overrides, Resolved]{
 		versionKey:     defaultVersionKey,
 		defaultVersion: defaultDefaultVersion,
 		deserializers:  make(map[Version]Deserializer),
@@ -36,20 +41,20 @@ func NewSchemaBuilder[Latest any]() *SchemaBuilder[Latest] {
 
 // WithVersionKey sets the YAML key used to detect the config version.
 // Defaults to "config-version".
-func (b *SchemaBuilder[Latest]) WithVersionKey(key string) *SchemaBuilder[Latest] {
+func (b *SchemaBuilder[Overrides, Resolved]) WithVersionKey(key string) *SchemaBuilder[Overrides, Resolved] {
 	b.versionKey = key
 	return b
 }
 
 // WithDefaultVersion sets the version to use when the version key is absent from YAML.
 // Defaults to 0.
-func (b *SchemaBuilder[Latest]) WithDefaultVersion(v Version) *SchemaBuilder[Latest] {
+func (b *SchemaBuilder[Overrides, Resolved]) WithDefaultVersion(v Version) *SchemaBuilder[Overrides, Resolved] {
 	b.defaultVersion = v
 	return b
 }
 
 // RegisterVersion registers a non-latest version with its deserializer and migrator.
-func (b *SchemaBuilder[Latest]) RegisterVersion(v Version, d Deserializer, m Migrator) *SchemaBuilder[Latest] {
+func (b *SchemaBuilder[Overrides, Resolved]) RegisterVersion(v Version, d Deserializer, m Migrator) *SchemaBuilder[Overrides, Resolved] {
 	if _, exists := b.deserializers[v]; exists {
 		b.registeredErrors = append(b.registeredErrors, fmt.Sprintf("version %d registered more than once", v))
 		return b
@@ -61,7 +66,7 @@ func (b *SchemaBuilder[Latest]) RegisterVersion(v Version, d Deserializer, m Mig
 
 // RegisterLatestVersion registers the latest version with its deserializer.
 // No migrator is needed for the latest version.
-func (b *SchemaBuilder[Latest]) RegisterLatestVersion(v Version, d Deserializer) *SchemaBuilder[Latest] {
+func (b *SchemaBuilder[Overrides, Resolved]) RegisterLatestVersion(v Version, d Deserializer) *SchemaBuilder[Overrides, Resolved] {
 	if b.latestVersion != nil {
 		b.registeredErrors = append(b.registeredErrors, fmt.Sprintf(
 			"RegisterLatestVersion called more than once (first: %d, second: %d)",
@@ -79,8 +84,16 @@ func (b *SchemaBuilder[Latest]) RegisterLatestVersion(v Version, d Deserializer)
 	return b
 }
 
+// WithDefaultsApplier sets the function that converts an Overrides struct into a Resolved
+// struct by filling in default values for any unset fields.
+// This is required when Overrides and Resolved are different types.
+func (b *SchemaBuilder[Overrides, Resolved]) WithDefaultsApplier(fn DefaultsApplier[Overrides, Resolved]) *SchemaBuilder[Overrides, Resolved] {
+	b.defaultsApplier = fn
+	return b
+}
+
 // Build validates the builder state and returns an immutable Schema.
-func (b *SchemaBuilder[Latest]) Build() (*Schema[Latest], error) {
+func (b *SchemaBuilder[Overrides, Resolved]) Build() (*Schema[Overrides, Resolved], error) {
 	var errors []string
 	errors = append(errors, b.registeredErrors...)
 
@@ -123,15 +136,37 @@ func (b *SchemaBuilder[Latest]) Build() (*Schema[Latest], error) {
 		}
 	}
 
+	// Resolve the defaults applier
+	defaultsApplier := b.defaultsApplier
+	if defaultsApplier == nil {
+		overridesType := reflect.TypeFor[Overrides]()
+		resolvedType := reflect.TypeFor[Resolved]()
+		if overridesType != resolvedType {
+			errors = append(errors, fmt.Sprintf(
+				"Overrides type %s differs from Resolved type %s, but no defaults applier was provided; call WithDefaultsApplier",
+				overridesType,
+				resolvedType,
+			))
+		} else {
+			// Identity defaults applier: Overrides and Resolved are the same type.
+			// We go through 'any' to perform the type assertion, which is safe
+			// because we verified the types are identical at build time.
+			defaultsApplier = func(overrides *Overrides) (*Resolved, error) {
+				return any(overrides).(*Resolved), nil
+			}
+		}
+	}
+
 	if len(errors) > 0 {
 		return nil, stacktrace.NewError("schema validation failed:\n  - %s", strings.Join(errors, "\n  - "))
 	}
 
-	return &Schema[Latest]{
-		versionKey:     b.versionKey,
-		defaultVersion: b.defaultVersion,
-		latestVersion:  latestVersion,
-		deserializers:  b.deserializers,
-		migrators:      b.migrators,
+	return &Schema[Overrides, Resolved]{
+		versionKey:      b.versionKey,
+		defaultVersion:  b.defaultVersion,
+		latestVersion:   latestVersion,
+		deserializers:   b.deserializers,
+		migrators:       b.migrators,
+		defaultsApplier: defaultsApplier,
 	}, nil
 }
