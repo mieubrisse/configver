@@ -502,6 +502,27 @@ func TestBuild_FailsWhenOverridesDiffersFromResolvedWithoutDefaultsApplier(t *te
 	assert.Contains(t, err.Error(), "no defaults applier was provided")
 }
 
+// ===========================================================================
+// Strict deserialization tests
+// ===========================================================================
+
+func TestTypedDeserializer_RejectsUnrecognizedFields(t *testing.T) {
+	d := TypedDeserializer[ConfigV0]()
+	_, err := d([]byte("name: Alice\nunknown-field: oops"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unknown-field")
+}
+
+func TestTypedDeserializer_AcceptsOnlyKnownFields(t *testing.T) {
+	d := TypedDeserializer[ConfigV1]()
+	result, err := d([]byte("config-version: 1\nname: Alice\nemail: alice@test.com"))
+	require.NoError(t, err)
+	typed, ok := result.(*ConfigV1)
+	require.True(t, ok)
+	assert.Equal(t, "Alice", typed.Name)
+	assert.Equal(t, "alice@test.com", typed.Email)
+}
+
 func TestBuild_SucceedsWhenOverridesEqualsResolvedWithoutDefaultsApplier(t *testing.T) {
 	schema, err := NewSchemaBuilder[ConfigV0, ConfigV0]().
 		RegisterLatestVersion(0, TypedDeserializer[ConfigV0]()).

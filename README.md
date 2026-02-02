@@ -12,7 +12,11 @@ configver exists to make config **peaceful** — the developer can ship changes 
 
 - **Rename properties freely.** A migration function maps the old name to the new one. Users with old config files never notice.
 - **Remove properties safely.** As long as the user isn't actively setting a removed property, their config keeps working.
+- **Add new fields without breaking old configs.** When the developer adds a field in a new version, the migration function provides a sensible initial value. Users with old configs don't need to manually add the new field.
+- **Change types and structure.** A field that was a `string` can become a `[]string`, or flat fields can be nested into a sub-object. Migrations handle arbitrary transformations, not just renames.
 - **Omit optional keys.** Users only specify what they care about. A defaults applier fills in sensible values for everything else.
+- **Catch typos and stale fields.** The built-in deserializer uses strict YAML parsing — unrecognized fields produce an error instead of being silently dropped.
+- **Detect downgraded tools.** If a user has a config from a newer version than the tool supports, they get a clear "please upgrade" error instead of silent misparsing or a cryptic crash.
 - **Track the schema.** Each config version is an explicit Go struct. The version history is right there in the code, and the compiler enforces that every migration step is type-safe.
 
 I looked for existing libraries that handle versioned config migration with type safety in Go and didn't find anything, so I wrote this.

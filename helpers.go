@@ -1,17 +1,20 @@
 package configver
 
 import (
+	"bytes"
 	"fmt"
 
 	"gopkg.in/yaml.v3"
 )
 
 // TypedDeserializer creates a Deserializer that unmarshals YAML into a new instance of T
-// and returns a pointer to it.
+// and returns a pointer to it. Unrecognized fields in the YAML will produce an error.
 func TypedDeserializer[T any]() Deserializer {
 	return func(yamlBytes []byte) (any, error) {
 		result := new(T)
-		if err := yaml.Unmarshal(yamlBytes, result); err != nil {
+		decoder := yaml.NewDecoder(bytes.NewReader(yamlBytes))
+		decoder.KnownFields(true)
+		if err := decoder.Decode(result); err != nil {
 			return nil, fmt.Errorf("failed to deserialize into %T: %w", result, err)
 		}
 		return result, nil
