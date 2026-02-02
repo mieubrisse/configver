@@ -3,6 +3,20 @@ configver
 
 A Go library for versioned YAML config files with type-safe migrations. Define config structs for each version, register deserializers and migration functions, and get back a strongly-typed pointer to the latest version — no manual type assertions needed.
 
+Why this repo?
+--------------
+
+Most config libraries treat the config file as a contract between the developer and the user: if the developer changes the contract, the user has to update their file. This creates friction — developers avoid renaming or restructuring config because it would break users, and users get frustrated when upgrades require config file surgery.
+
+configver exists to make config **peaceful** — the developer can ship changes quickly and the user doesn't need to do any work unless it's absolutely necessary:
+
+- **Rename properties freely.** A migration function maps the old name to the new one. Users with old config files never notice.
+- **Remove properties safely.** As long as the user isn't actively setting a removed property, their config keeps working.
+- **Omit optional keys.** Users only specify what they care about. A defaults applier fills in sensible values for everything else.
+- **Track the schema.** Each config version is an explicit Go struct. The version history is right there in the code, and the compiler enforces that every migration step is type-safe.
+
+I looked for existing libraries that handle versioned config migration with type safety in Go and didn't find anything, so I wrote this.
+
 Usage
 -----
 
@@ -30,7 +44,7 @@ type AppConfigV2 struct {
 Build a schema with typed deserializers and migrators:
 
 ```go
-schema, err := configver.NewSchemaBuilder[AppConfigV2]().
+schema, err := configver.NewSchemaBuilder[AppConfigV2, AppConfigV2]().
     WithVersionKey("config-version").
     RegisterVersion(0,
         configver.TypedDeserializer[AppConfigV0](),
@@ -63,7 +77,8 @@ How it works
 1. The YAML is partially unmarshaled to read the version key (default: `config-version`). If the key is absent, a configurable default version is used.
 2. The appropriate deserializer turns the raw YAML into the correct version's struct.
 3. Migrators run in sequence from the detected version up to the latest.
-4. The final result is returned as a typed pointer to the latest config struct.
+4. The defaults applier (if registered) converts the latest versioned struct into a resolved struct with defaults filled in. When the two types are the same, this step is an identity operation.
+5. The final result is returned as a typed pointer to the resolved config struct.
 
 The `Build()` method validates that versions are contiguous (0 through N), every non-latest version has a migrator, and the latest version is the highest registered.
 
